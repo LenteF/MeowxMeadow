@@ -55,6 +55,10 @@
   <Reference Include="MonoMod.Utils">
     <HintPath>..\..\..\..\..\..\Program Files (x86)\Steam\steamapps\common\Rain World\BepInEx\core\MonoMod.Utils.dll</HintPath>
   </Reference>
+  <Reference Include="NVorbis">
+    <HintPath>..\meowxmeadow\plugins\NVorbis.dll</HintPath>
+    <Private>True</Private>
+  </Reference>
   <Reference Include="PushToMeowMod">
     <HintPath>..\..\..\..\..\..\Program Files (x86)\Steam\steamapps\workshop\content\312520\3257541402\plugins\PushToMeowMod.dll</HintPath>
   </Reference>
@@ -74,7 +78,7 @@
 
   <Target Name="GenerateMod" AfterTargets="Build">
     <ItemGroup>
-      <RemovePlugins Include="$(OutputPath)*.dll" Exclude="$(OutputPath)meowxmeadow.dll" />
+      <RemovePlugins Include="$(OutputPath)*.dll" Exclude="$(OutputPath)meowxmeadow.dll;$(OutputPath)NVorbis.dll" />
 	  <RemovePlugins Include="$(OutputPath)*.dll.config" />
       <RemovePlugins Include="$(OutputPath)*.pdb" />
 	  <RemovePlugins Include="$(OutputPath)*.xml" />

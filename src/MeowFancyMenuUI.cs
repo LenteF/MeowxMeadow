@@ -23,7 +23,6 @@ namespace MeowxMeadow
         private static Hook ShutdownHook;
         private static Hook GetDmsCopiedCustomizationHook;
         private static Hook HandleMeadowCopyPasteDefaultsHook;
-        private static ILHook LoadedMeowsIlHook;
 
         private static Dictionary<object, MeowMenuPanel> _panels =
             new Dictionary<object, MeowMenuPanel>();
@@ -48,6 +47,7 @@ namespace MeowxMeadow
         }
 
         private static readonly Dictionary<string, List<MeowOption>> _optionsBySlugcat = new Dictionary<string, List<MeowOption>>(StringComparer.Ordinal);
+        public static Dictionary<string, List<MeowOption>> GetMeowOptions() => _optionsBySlugcat;
 
         private static CustomMeowDto _copiedMeowDto;
         private static bool _hasCopiedMeowState = false;
@@ -83,10 +83,6 @@ namespace MeowxMeadow
                 MethodInfo handleMeadowCopyPasteDefaultsHook = typeof(MeowFancyMenuUI).GetMethod("HandleMeadowCopyPasteDefaults_Hook", BindingFlags.NonPublic | BindingFlags.Static);
                 if (handleMeadowCopyPasteDefaultsMethod != null && handleMeadowCopyPasteDefaultsHook != null)
                     HandleMeadowCopyPasteDefaultsHook = new Hook(handleMeadowCopyPasteDefaultsMethod, handleMeadowCopyPasteDefaultsHook);
-
-                MethodInfo loadedMeowsMethod = typeof(MeowUtils).GetMethod("LoadCustomMeows", BindingFlags.Public | BindingFlags.Static);
-                if (loadedMeowsMethod != null)
-                    LoadedMeowsIlHook = new ILHook(loadedMeowsMethod, LoadCustomMeows_IL);
             }
             catch (Exception ex)
             {
@@ -103,7 +99,6 @@ namespace MeowxMeadow
             ShutdownHook?.Dispose();
             GetDmsCopiedCustomizationHook?.Dispose();
             HandleMeadowCopyPasteDefaultsHook?.Dispose();
-            LoadedMeowsIlHook?.Dispose();
 
             _panels.Clear();
             _optionsBySlugcat.Clear();
@@ -256,6 +251,8 @@ namespace MeowxMeadow
 
         private static void RegisterCustomMeowFromHook(CustomMeowWrapperJson wrapper, CustomMeowJson json)
         {
+            EnsureSlugpupOption();
+
             Plugin.Logger.LogInfo($"[MeowFancyUI] RegisterCustomMeowFromHook invocado. Archivo: '{wrapper._file}', JSON recibido: {(json != null ? "OK" : "NULL")}");
 
             if (json == null)
@@ -285,7 +282,7 @@ namespace MeowxMeadow
             if (!exists)
             {
                 Plugin.Logger.LogInfo($"[MeowFancyUI] -> ¡Añadido con éxito! Maullido de '{modName}' registrado para '{slugcatId}'.");
-                list.Add(MeowOption.FromJson(modName, json));
+                list.Add(MeowOption.FromJson(modName, json, wrapper._file));
             }
             else
             {
@@ -351,6 +348,30 @@ namespace MeowxMeadow
             }
 
             return list;
+        }
+
+        private static void EnsureSlugpupOption()
+        {
+            const string slugpupId = "Slugpup";
+            if (!_optionsBySlugcat.TryGetValue(slugpupId, out var list) || list == null)
+            {
+                list = new List<MeowOption> { MeowOption.CreateDefault() };
+                _optionsBySlugcat[slugpupId] = list;
+            }
+
+            if (list.Count == 1)
+            {
+                var pupJson = new CustomMeowJson
+                {
+                    slugcat_id = slugpupId,
+                    short_meow_soundid = "SlugcatMeowPupShort",
+                    long_meow_soundid = "SlugcatMeowPup",
+                    short_meow_pup_soundid = "SlugcatMeowPupShort",
+                    long_meow_pup_soundid = "SlugcatMeowPup"
+                };
+
+                list.Add(MeowOption.FromJson("Push To Meow", pupJson));
+            }
         }
     }
 
@@ -877,6 +898,7 @@ namespace MeowxMeadow
     public class MeowOption
     {
         public string Label;
+        public string FilePath;
         public Dictionary<MeowSoundType, string> SoundIds { get; set; } = new Dictionary<MeowSoundType, string>();
         public float VolumeMultiplier = 1f;
 
@@ -894,16 +916,31 @@ namespace MeowxMeadow
             SoundIds[type] = soundId ?? string.Empty;
         }
 
+        public bool ContainsSoundId(string soundId)
+        {
+            if (string.IsNullOrEmpty(soundId) || SoundIds == null)
+                return false;
+
+            foreach (var kvp in SoundIds)
+            {
+                if (string.Equals(kvp.Value, soundId, StringComparison.Ordinal))
+                    return true;
+            }
+
+            return false;
+        }
+
         public static MeowOption CreateDefault()
         {
             return new MeowOption { Label = "(default)" };
         }
 
-        public static MeowOption FromJson(string label, CustomMeowJson json)
+        public static MeowOption FromJson(string label, CustomMeowJson json, string filePath = null)
         {
             var option = new MeowOption
             {
                 Label = label,
+                FilePath = filePath,
                 VolumeMultiplier = MeowVolumeManager.Normalize(json.volume_multiplier)
             };
 

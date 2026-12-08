@@ -1,5 +1,4 @@
 ﻿using Newtonsoft.Json;
-using PushToMeowMod;
 using RainMeadow;
 using System;
 using System.Collections.Generic;
@@ -17,7 +16,7 @@ namespace MeowxMeadow
         private static readonly Dictionary<string, Dictionary<string, CustomMeowDto>> ReceivedCustomMeows =
             new Dictionary<string, Dictionary<string, CustomMeowDto>>(StringComparer.Ordinal);
 
-        public static void StoreReceivedCustomMeow(string steamId, string slugcatName, CustomMeowDto dto)
+        public static void StoreReceivedCustomMeow(string steamId, string slugcatName, float volumeMultiplier, CustomMeowDto dto)
         {
             if (string.IsNullOrEmpty(steamId) || string.IsNullOrEmpty(slugcatName) || dto == null) return;
 
@@ -26,9 +25,9 @@ namespace MeowxMeadow
                 bySlugcat = new Dictionary<string, CustomMeowDto>(StringComparer.Ordinal);
                 ReceivedCustomMeows[steamId] = bySlugcat;
             }
+            var stored = dto.Copy();
+            stored.VolumeMultiplier = MeowVolumeManager.Normalize(volumeMultiplier);
 
-            CustomMeowDto stored = dto.Copy();
-            stored.VolumeMultiplier = stored.ResolveDefaultVolumeMultiplier(slugcatName);
             bySlugcat[slugcatName] = stored;
         }
 
@@ -67,6 +66,7 @@ namespace MeowxMeadow
             public string SteamId { get; set; }
             public string Slugcat { get; set; }
             public bool ShareMeow { get; set; }
+            public float VolumeMultiplier { get; set; }
             public List<string> RequiredSoundIds { get; set; } = new List<string>();
             public string MeowDtoJson { get; set; }
         }
@@ -130,9 +130,11 @@ namespace MeowxMeadow
 
             var dto = JsonConvert.DeserializeObject<CustomMeowDto>(jsonMeow);
             var requiredSounds = new List<string>();
+            float volumeMultiplier = 1.0f;
 
             if (dto != null)
             {
+                volumeMultiplier = dto.ResolveDefaultVolumeMultiplier(slugcatName);
                 foreach (MeowSoundType type in Enum.GetValues(typeof(MeowSoundType)))
                 {
                     string soundId = dto.GetSoundId(type);
@@ -148,6 +150,7 @@ namespace MeowxMeadow
                 SteamId = GetLocalSteamId(),
                 Slugcat = slugcatName,
                 ShareMeow = localShareMeow,
+                VolumeMultiplier = volumeMultiplier,
                 RequiredSoundIds = requiredSounds,
                 MeowDtoJson = jsonMeow
             };
@@ -324,17 +327,88 @@ namespace MeowxMeadow
                 
                 if (dto != null && !string.IsNullOrEmpty(senderSteamId))
                 {
-                    StoreReceivedCustomMeow(senderSteamId, handshake.Slugcat, dto);
+                    StoreReceivedCustomMeow(senderSteamId, handshake.Slugcat, handshake.VolumeMultiplier, dto);
 
                     Plugin.Logger.LogInfo($"[DIAG/handshake-in] sender={senderSteamId} slugcat={handshake.Slugcat} shareMeow={handshake.ShareMeow} sounds={handshake.RequiredSoundIds?.Count ?? 0}");
                 }
 
-                // TODO: SkinTransfer.ForgetSenderState(sender);
-                // TODO: Si handshake.ShareMeow es true, aquí pediremos los RequiredSoundIds faltantes.
+                MeowTransfer.ForgetSenderState(sender);
+                
+                if (handshake.ShareMeow)
+                {
+                    if (MeowProfileManager.GetCustomMeowDtoBySteamID(senderSteamId, handshake.Slugcat) == null)
+                    {
+                        foreach (var soundId in handshake.RequiredSoundIds)
+                        {
+                            if (!MeowRegistration.IsValidSoundIdentifier(soundId))
+                            {
+                                Plugin.Logger.LogWarning($"[Catálogo] SoundId '{soundId}' del handshake de {sender?.id} IGNORADO: no cumple ^[a-zA-Z0-9_.'-]+$");
+                                continue;
+                            }
+
+                            if (MeowRegistration.HasSoundInMemory(senderSteamId, soundId))
+                            {
+                                continue;
+                            }
+
+                            MeowTransfer.RequestSoundFromPlayer(sender, soundId);
+                        }
+                    }
+                }
             }
             catch (Exception ex)
             {
                 Plugin.Logger.LogError($"Error procesando RPC_ReceiveHandshake: {ex}");
+            }
+        }
+
+        [SoftRPCMethod]
+        public static void RPC_AckSoundFile(string receiverIdentity, string soundId, int packetIndex)
+        {
+            Plugin.Logger.LogInfo($"[MeowTransfer/ACK] RPC_AckSoundFile invocado: receiverIdentity='{receiverIdentity}', soundId='{soundId}', packetIndex={packetIndex}");
+
+            try
+            {
+                var receiver = ResolvePlayerByIdentity(receiverIdentity);
+                if (receiver == null)
+                {
+                    Plugin.Logger.LogWarning($"[MeowTransfer/ACK] RPC_AckSoundFile de identidad='{receiverIdentity}' para '{soundId}' [{packetIndex}] ignorado: receiver es null.");
+                    return;
+                }
+
+                Plugin.Logger.LogInfo($"[MeowTransfer/ACK] Recibido ACK de {receiver.id} (uid={receiver.GetUniqueID()}) para '{soundId}' [{packetIndex}].");
+                MeowTransfer.OnFileAcked(receiver, soundId, packetIndex);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogError($"Error al procesar RPC_AckSoundFile para '{soundId}' [{packetIndex}]: {ex}");
+            }
+        }
+
+        [SoftRPCMethod]
+        public static void RPC_RequestSound(string requesterIdentity, string soundId)
+        {
+            try
+            {
+                var requester = ResolvePlayerByIdentity(requesterIdentity);
+                if (requester == null)
+                {
+                    return;
+                }
+
+                if (!MeowRegistration.IsValidSoundIdentifier(soundId))
+                {
+                    Plugin.Logger.LogWarning($"[RPC] RPC_RequestSound de {requester.id} para '{soundId}' RECHAZADO: soundId no cumple ^[a-zA-Z0-9_.'-]+$");
+                    return;
+                }
+
+                // TODO: implementar rechazo cuando MeowxMeadowOptions.ShareMeowEnabled = false
+
+                MeowTransfer.SendSoundToPlayer(requester, soundId);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogError($"Error al procesar RPC_RequestSkin para sonido '{soundId}': {ex}");
             }
         }
 

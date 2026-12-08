@@ -1,6 +1,7 @@
 ﻿using BepInEx;
 using BepInEx.Logging;
 using DMSxMeadow;
+using MonoMod.Cil;
 using MonoMod.RuntimeDetour;
 using PushToMeowMod;
 using RainMeadow;
@@ -11,7 +12,7 @@ using UnityEngine;
 
 namespace MeowxMeadow
 {
-    [BepInPlugin("meowxmeadow", "MeowxMeadow", "2.4.0")]
+    [BepInPlugin("meowxmeadow", "MeowxMeadow", "2.5.0")]
     [BepInDependency("henpemaz.rainmeadow", BepInDependency.DependencyFlags.HardDependency)]
     [BepInDependency("pushtomeow", BepInDependency.DependencyFlags.HardDependency)]
     [BepInDependency("dressmyslugcat", BepInDependency.DependencyFlags.SoftDependency)]
@@ -36,6 +37,7 @@ namespace MeowxMeadow
         private Hook DoMeowHook;
         private Hook FindMeowSoundIDHook;
         private Hook GetHostRemixSettingsHook;
+        private static ILHook LoadedMeowsIlHook;
 
         private bool isInit = false;
         public static bool IsDmsxMeadowActive { get; set; }
@@ -68,17 +70,19 @@ namespace MeowxMeadow
                 if (isInit) return;
                 isInit = true;
 
-                Logger.LogInfo("Build 2.4.0 (26/11/2026: Impleentado envío y solucitud P2P de handshake y resolución por MeowUtils_FindMeowSoundID, añadida la estructura base de MeowRegistration para futuros remaps de sound ID y limpieza de memoria y desacoplamiento total de Dress My Slugcat y DMSxMeadow en MeowFancyMenuUI y MeowProfileManager cuando los mods opcionales no están presentes). Si NO ves esta línea, se está cargando un DLL viejo.");
+                Logger.LogInfo("Build 2.5.0 (08/12/2026: Envío y recepción por chunks de clips de sonido [.waw/.ogg] en memoria temporal y alojamiento en SoundLoader, verificación segura de paquetes y limpieza de clips recibidos, decodificación de archivos Ogg/WAV, maullido por defecto corregido para slugpups NPC y para jugadores remotos). Si NO ves esta línea, se está cargando un DLL viejo.");
                 
                 if (IsDmsxMeadowActive)
                 {
                     MeowProfileManager.Initialize();
                     MeowFancyMenuUI.Initialize();
                 }
+                MeowTransfer.Initialize();
 
                 LegacyRpcBridge.LogLegacyAssemblyGuidIfEnabled();
                 LegacyRpcBridge.Initialize();
                 InitializeHooks();
+                MeowUtils.LoadCustomMeows();
             }
             catch (Exception ex)
             {
@@ -134,6 +138,11 @@ namespace MeowxMeadow
                 MethodInfo getHostRemixSettingsHook = typeof(MeowxMeadowOptions).GetMethod("OnlineGameMode_GetHostRemixSettings", BindingFlags.NonPublic | BindingFlags.Static);
                 if (getHostRemixSettingsMethod != null && getHostRemixSettingsHook != null)
                     this.GetHostRemixSettingsHook = new Hook(getHostRemixSettingsMethod, getHostRemixSettingsHook);
+
+                MethodInfo loadedMeowsMethod = typeof(MeowUtils).GetMethod("LoadCustomMeows", BindingFlags.Public | BindingFlags.Static);
+                MethodInfo loadedMeowsIlHook = typeof(MeowFancyMenuUI).GetMethod("LoadCustomMeows_IL", BindingFlags.NonPublic | BindingFlags.Static);
+                if (loadedMeowsMethod != null && loadedMeowsIlHook != null)
+                    LoadedMeowsIlHook = new ILHook(loadedMeowsMethod, (ILContext.Manipulator)Delegate.CreateDelegate(typeof(ILContext.Manipulator), loadedMeowsIlHook));
             }
             catch (Exception ex)
             {
@@ -246,7 +255,7 @@ namespace MeowxMeadow
                         if (!string.IsNullOrEmpty(slugcat))
                         {
                             LastEmittedLobbySlugcat = slugcat;
-                            // TODO: MeowTransfer.AbortAllOutgoing();
+                            MeowTransfer.AbortAllOutgoing();
                             MeowSerializer.BroadcastHandshake(slugcat);
                         }
                     }
@@ -262,7 +271,7 @@ namespace MeowxMeadow
                             if (lobbySlugcat != LastEmittedLobbySlugcat)
                             {
                                 LastEmittedLobbySlugcat = lobbySlugcat;
-                                // TODO: MeowTransfer.AbortAllOutgoing();
+                                MeowTransfer.AbortAllOutgoing();
                                 MeowSerializer.BroadcastHandshake(lobbySlugcat);
                             }
                         }
@@ -278,6 +287,9 @@ namespace MeowxMeadow
                 }
 
                 MeowSerializer.PollMissingHandshakes();
+
+                MeowTransfer.UpdatePendingTransfers();
+                MeowTransfer.RetryPendingRequests();
             }
             catch (Exception ex)
             {
@@ -364,6 +376,7 @@ namespace MeowxMeadow
 
                 Instance.RemoveOnlinePlayerState(steamId);
                 MeowSerializer.ForgetPlayer(steamId);
+                MeowTransfer.ForgetPlayer(player);
             }
             catch (Exception ex)
             {
@@ -382,6 +395,7 @@ namespace MeowxMeadow
             {
                 Instance?.ClearAllOnlinePlayerStates();
                 MeowSerializer.ForgetAllPlayers();
+                MeowTransfer.ClearAllTransfers();
                 MeowxMeadowOptions.Instance?.RestoreLocalState();
             }
             catch (Exception ex)
@@ -559,6 +573,7 @@ namespace MeowxMeadow
             DoMeowHook?.Dispose();
             FindMeowSoundIDHook?.Dispose();
             GetHostRemixSettingsHook?.Dispose();
+            LoadedMeowsIlHook?.Dispose();
         }
     }
 }

@@ -2,6 +2,7 @@
 using MonoMod.RuntimeDetour;
 using Newtonsoft.Json;
 using PushToMeowMod;
+using RainMeadow;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -48,7 +49,7 @@ namespace MeowxMeadow
 
         public static string SerializeLocalMeowDto(string slugcatName)
         {
-            CustomMeowDto dto = Plugin.IsDmsxMeadowActive ? MeowProfileManager.GetCustomMeowDtoBySteamID(MeowSerializer.GetLocalSteamId(), slugcatName) : null;
+            CustomMeowDto dto = MeowProfileManager.GetCustomMeowDtoBySteamID(MeowSerializer.GetLocalSteamId(), slugcatName);
             dto ??= MeowUtils.CustomMeows.TryGetValue(slugcatName, out var fallbackMeow) ? FromCustomMeow(fallbackMeow) : new CustomMeowDto();
 
             return JsonConvert.SerializeObject(dto, new JsonSerializerSettings
@@ -508,7 +509,7 @@ namespace MeowxMeadow
         // ============================================================
         public static CustomMeowDto GetCustomMeowDtoBySteamID(string steamId, string slugcatName)
         {
-            if (string.IsNullOrEmpty(steamId) || string.IsNullOrEmpty(slugcatName))
+            if (!Plugin.IsDmsxMeadowActive || string.IsNullOrEmpty(steamId) || string.IsNullOrEmpty(slugcatName))
                 return null;
 
             int profileNumber = GetProfileBySteamID(steamId);
@@ -601,33 +602,41 @@ namespace MeowxMeadow
 
         private static (SoundID meowSoundID, float pitch, float volume) MeowUtils_FindMeowSoundID(Func<Player, bool, (SoundID, float, float)> orig, Player self, bool isShortMeow)
         {
-            if (Plugin.Instance.OnlinePlayerToKeyLookup.TryGetValue(self, out string steamId) && !string.IsNullOrEmpty(steamId))
+            bool isSlugpupNpc = self?.abstractCreature != null && self.isSlugpup && self.isNPC;
+            bool hasSteamId = Plugin.Instance.OnlinePlayerToKeyLookup.TryGetValue(self, out string steamId) && !string.IsNullOrEmpty(steamId);
+            Plugin.Logger.LogInfo($"[MeowProfileManager] Buscando maullido. NPC: {isSlugpupNpc} | SteamId: {hasSteamId}");
+
+            if (isSlugpupNpc || hasSteamId)
             {
                 string slugcatName = self.SlugCatClass.value;
+                if (!string.IsNullOrEmpty(slugcatName) && slugcatName == "MeadowOnline")
+                {
+                    slugcatName = "White";
+                }
+
+                MeowOption defaultOption = MeowFancyMenuUI.GetMeowOptions() is { } allOptions && allOptions.TryGetValue(slugcatName, out var options) && options != null && options.Count > 1 && options[1] != null ? options[1] : null;
 
                 CustomMeowDto dto = null;
                 if (!string.IsNullOrEmpty(slugcatName))
                 {
-                    if (slugcatName == "MeadowOnline")
+                    Plugin.Logger.LogInfo($"[MeowProfileManager] Resolviendo maullido para {slugcatName}");
+                    if (isSlugpupNpc)
                     {
-                        slugcatName = "White";
+                        Plugin.Logger.LogInfo($"[MeowProfileManager] Es NPC, aplicando maullido por defecto '{defaultOption.FilePath}'");
+                        dto = CustomMeowDto.FromOption(defaultOption);
                     }
-
-                    if (Plugin.IsDmsxMeadowActive)
+                    else if (hasSteamId)
                     {
-                        dto = GetCustomMeowDtoBySteamID(steamId, slugcatName);
-                    }
-
-                    if (dto == null)
-                    {
-                        dto = MeowSerializer.GetReceivedCustomMeow(steamId, slugcatName);
+                        dto = GetCustomMeowDtoBySteamID(steamId, slugcatName) ??
+                            MeowSerializer.GetReceivedCustomMeow(steamId, slugcatName);
                     }
                 }
+
 
                 if (dto != null)
                 {
                     var meow = dto.ToCustomMeow();
-                    bool isPup = self.playerState.isPup;
+                    bool isPup = isSlugpupNpc || self.playerState.isPup;
                     float pitch = isPup ? 1.3f : 1f;
                     float volume = MeowVolumeManager.GetPlaybackVolume(PushToMeowMain.ModSettings.MeowVolumeMultiplier.Value, meow.VolumeMultiplier);
 
@@ -648,8 +657,32 @@ namespace MeowxMeadow
 
                     if (meowType == null)
                     {
-                        var fallback = orig(self, isShortMeow);
-                        meowType = fallback.Item1;
+                        bool isRemotePlayer = OnlinePhysicalObject.map.TryGetValue(self?.abstractPhysicalObject, out OnlinePhysicalObject onlinePhysicalObject) && !onlinePhysicalObject.owner.isMe;
+                        if (isRemotePlayer)
+                        {
+                            var fallbackMeow = CustomMeowDto.FromOption(defaultOption).ToCustomMeow();
+                            volume = MeowVolumeManager.GetPlaybackVolume(PushToMeowMain.ModSettings.MeowVolumeMultiplier.Value, fallbackMeow.VolumeMultiplier);
+
+                            if (isPup)
+                            {
+                                meowType = isShortMeow ? (fallbackMeow.ShortMeowPupSoundID ?? fallbackMeow.ShortMeowSoundID) : (fallbackMeow.LongMeowPupSoundID ?? fallbackMeow.LongMeowSoundID);
+
+                                if (meowType == fallbackMeow.ShortMeowPupSoundID || meowType == fallbackMeow.LongMeowPupSoundID)
+                                {
+                                    pitch = 1f;
+                                }
+                            }
+                            else
+                            {
+                                meowType = isShortMeow ? fallbackMeow.ShortMeowSoundID : fallbackMeow.LongMeowSoundID;
+                            }
+                        }
+
+                        if (meowType == null)
+                        {
+                            var fallback = orig(self, isShortMeow);
+                            meowType = fallback.Item1;
+                        }
                     }
 
                     if (self.grabbedBy.Count > 0 && !(self.grabbedBy[0].grabber is Player))
